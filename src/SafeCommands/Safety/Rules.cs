@@ -32,6 +32,16 @@ abstract record PathArg
     }
 
     /// <summary>
+    /// The raw token at <see cref="Index"/> in the arg vector, flag-shaped or not, or null when the
+    /// vector is shorter. Use this when the handler reads <c>args[Index]</c> directly: a selector
+    /// that skipped '-'-prefixed tokens would let <c>-/../../x</c> reach the handler unchecked.
+    /// </summary>
+    public sealed record At(int Index) : PathArg
+    {
+        public override string? Extract(string[] args) => Index < args.Length ? args[Index] : null;
+    }
+
+    /// <summary>
     /// The token immediately following <see cref="Flag"/> (case-insensitive match, mirroring the
     /// handlers' <c>Sugar/Args.Value</c>). Returns null if the flag is absent or is the last token.
     /// Case-insensitivity is load-bearing: handlers read the same flag via the case-insensitive
@@ -82,6 +92,19 @@ sealed record BlockFlagsRule(IReadOnlyCollection<string> Flags, string Reason, s
         if (token.Length > 2 && token[0] == '-' && token.Skip(1).All(char.IsAsciiLetter))
             return token.Skip(1).Any(c => _flags.Contains($"-{c}"));
         return false;
+    }
+}
+
+/// <summary>Blocks if any arg satisfies <see cref="Matches"/> — for token shapes a flag list can't
+/// express (response files, variable overrides, endpoint names).</summary>
+sealed record BlockArgsRule(Func<string, bool> Matches, string Reason, string? Suggestion) : Rule
+{
+    public override PolicyResult Evaluate(string[] args, in SafetyContext ctx)
+    {
+        foreach (var arg in args)
+            if (Matches(arg))
+                return new PolicyResult.Block(Reason, Suggestion);
+        return new PolicyResult.Allow();
     }
 }
 
@@ -215,6 +238,44 @@ sealed record RequirePathWithinProjectRule(PathArg Target) : Rule
         return new PolicyResult.Block(
             $"Path '{resolved}' is outside the project directory",
             $"All file operations are sandboxed to: {ctx.Workspace.ProjectRoot}");
+    }
+}
+
+/// <summary>
+/// Requires every value of every flag in <see cref="Flags"/> to resolve inside the project root.
+/// Covers each spelling a tool accepts: <c>-o dir</c>, <c>-o:dir</c>, <c>-o=dir</c>, and for a
+/// single-letter flag the glued <c>-odir</c>. Flag names match case-insensitively (fails safe).
+/// </summary>
+sealed record RequireFlagValuesWithinProjectRule(IReadOnlyCollection<string> Flags) : Rule
+{
+    public override PolicyResult Evaluate(string[] args, in SafetyContext ctx)
+    {
+        for (int i = 0; i < args.Length; i++)
+        {
+            foreach (var flag in Flags)
+            {
+                var value = ValueOf(args, i, flag);
+                if (value is null) continue;
+                var resolved = ctx.Workspace.Resolve(value);
+                if (!ctx.Workspace.IsWithinProject(resolved))
+                    return new PolicyResult.Block(
+                        $"Path '{resolved}' given to {flag} is outside the project directory",
+                        $"Output paths are sandboxed to: {ctx.Workspace.ProjectRoot}");
+            }
+        }
+        return new PolicyResult.Allow();
+    }
+
+    private static string? ValueOf(string[] args, int i, string flag)
+    {
+        var a = args[i];
+        if (string.Equals(a, flag, StringComparison.OrdinalIgnoreCase))
+            return i + 1 < args.Length ? args[i + 1] : null;
+        if (!a.StartsWith(flag, StringComparison.OrdinalIgnoreCase) || a.Length == flag.Length) return null;
+        var rest = a[flag.Length..];
+        if (rest[0] is ':' or '=') return rest[1..];
+        bool shortFlag = flag.Length == 2 && flag[0] == '-' && flag[1] != '-';
+        return shortFlag ? rest : null;
     }
 }
 

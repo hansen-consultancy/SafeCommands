@@ -950,4 +950,147 @@ public class MigratedCommandPolicyTests
         Assert.Single(render.Blocks);
         Assert.Empty(host.KillCalls);           // blocked before the handler -> host untouched
     }
+
+    // ============================================================ review hardening (agy review, criticals)
+
+    // #1: handlers read args[0]/args[1] raw, so a '-'-prefixed path must still be checked.
+    [Theory]
+    [InlineData("read")]
+    [InlineData("write")]
+    [InlineData("mkdir")]
+    [InlineData("delete-temp")]
+    [InlineData("tree")]
+    public void File_DashPrefixedPathOutsideRoot_Blocked(string cmd)
+        => Assert.True(P("file", cmd).Evaluate(["-/../../etc/passwd", "--content", "/proj/x"], FileCtx()).IsBlocked);
+
+    [Theory]
+    [InlineData("copy")]
+    [InlineData("move")]
+    public void File_TwoPath_DashPrefixedDestinationOutside_Blocked(string cmd)
+        => Assert.True(P("file", cmd).Evaluate(["/proj/a", "-/../../etc/b"], FileCtx()).IsBlocked);
+
+    // #2/#8: dotnet MSBuild overrides, response files, output paths, watch subcommand.
+    [Theory]
+    [InlineData("build", "-p:PreBuildEvent=calc")]
+    [InlineData("build", "/p:PostBuildEvent=calc")]
+    [InlineData("build", "--property:X=1")]
+    [InlineData("build", "-property:X=1")]
+    [InlineData("build", "-P:X=1")]
+    [InlineData("build", "-p")]
+    [InlineData("build", "-t:Exec")]
+    [InlineData("build", "/target:Exec")]
+    [InlineData("build", "-logger:evil.dll")]
+    [InlineData("build", "-flp:logfile=/etc/x")]
+    [InlineData("build", "-flp2:logfile=/etc/x")]
+    [InlineData("build", "-bl:/etc/x.binlog")]
+    [InlineData("build", "-pp:/etc/x")]
+    [InlineData("build", "@evil.rsp")]
+    [InlineData("run", "-p:X=1")]
+    [InlineData("test", "-p:X=1")]
+    [InlineData("test", "-t:Exec")]
+    [InlineData("publish", "-restoreProperty:X=1")]
+    [InlineData("pack", "-dl:x.dll")]
+    [InlineData("restore", "-p:X=1")]
+    [InlineData("clean", "-t:Exec")]
+    [InlineData("watch", "-p:X=1")]
+    public void Dotnet_MsBuildOverride_Blocked(string cmd, string arg)
+        => Assert.True(P("dotnet", cmd).Evaluate([arg], FileCtx()).IsBlocked);
+
+    [Theory]
+    [InlineData("build", new[] { "-c", "Release", "--no-restore" })]
+    [InlineData("build", new[] { "/proj/src/App.csproj" })]
+    [InlineData("build", new[] { "-bl" })]
+    [InlineData("build", new[] { "-o", "/proj/out" })]
+    [InlineData("test", new[] { "--logger", "trx", "--filter", "Name~X" })]
+    [InlineData("test", new[] { "-l:trx" })]
+    [InlineData("test", new[] { "-t" })]
+    [InlineData("run", new[] { "--project", "/proj/App" })]
+    [InlineData("watch", new[] { "test" })]
+    [InlineData("watch", new string[0])]
+    public void Dotnet_OrdinaryUsage_Allowed(string cmd, string[] args)
+        => Assert.False(P("dotnet", cmd).Evaluate(args, FileCtx()).IsBlocked);
+
+    [Theory]
+    [InlineData("build", new[] { "-o", "/etc/out" })]
+    [InlineData("publish", new[] { "--output", "/etc/out" })]
+    [InlineData("publish", new[] { "--output:/etc/out" })]
+    [InlineData("pack", new[] { "--output=/etc/out" })]
+    [InlineData("pack", new[] { "-o/etc/out" })]
+    [InlineData("new", new[] { "console", "-o", "/etc/out" })]
+    public void Dotnet_OutputOutsideRoot_Blocked(string cmd, string[] args)
+        => Assert.True(P("dotnet", cmd).Evaluate(args, FileCtx()).IsBlocked);
+
+    [Theory]
+    [InlineData("--force")]
+    [InlineData("--allow-scripts")]
+    public void Dotnet_New_BlocksOverwriteAndScripts(string flag)
+        => Assert.True(P("dotnet", "new").Evaluate(["console", flag, "yes"], FileCtx()).IsBlocked);
+
+    [Theory]
+    [InlineData("ef", "database", "drop", "--force")]
+    [InlineData("nuget", "push", "x.nupkg")]
+    [InlineData("--non-interactive", "ef", "database", "drop")]
+    public void Dotnet_Watch_NonBuildSubcommand_Blocked(params string[] args)
+        => Assert.True(P("dotnet", "watch").Evaluate(args, FileCtx()).IsBlocked);
+
+    // #3: curl can no longer write files or read them via @.
+    [Theory]
+    [InlineData("-o", "/etc/x")]
+    [InlineData("--output", "/etc/x")]
+    [InlineData("-w", "%output{/etc/x}")]
+    [InlineData("-H", "@.env")]
+    [InlineData("-H", "@/etc/passwd")]
+    public void Proxy_Curl_FileReadWriteFlags_Blocked(string flag, string value)
+        => Assert.True(P("proxy", "curl").Evaluate([flag, value, "https://example.com"], Ctx()).IsBlocked);
+
+    [Fact]
+    public void Proxy_Curl_PlainGetWithHeader_Allowed()
+        => Assert.False(P("proxy", "curl").Evaluate(["-s", "-H", "Accept: application/json", "https://example.com"], Ctx()).IsBlocked);
+
+    // #4: make variable overrides and -C outside the project.
+    [Theory]
+    [InlineData("SHELL=/bin/sh", "build")]
+    [InlineData(".SHELLFLAGS=-c id #", "build")]
+    [InlineData("build", "CC:=evil")]
+    [InlineData("-C", "/etc")]
+    [InlineData("--directory=/etc", "build")]
+    public void Proxy_Make_OverridesAndOutsideDir_Blocked(params string[] args)
+        => Assert.True(P("proxy", "make").Evaluate(args, FileCtx()).IsBlocked);
+
+    [Theory]
+    [InlineData("build")]
+    [InlineData("-C", "/proj/sub", "test")]
+    public void Proxy_Make_OrdinaryTargets_Allowed(params string[] args)
+        => Assert.False(P("proxy", "make").Evaluate(args, FileCtx()).IsBlocked);
+
+    // #7: gh api graphql mutations and @file fields.
+    [Theory]
+    [InlineData("api", "graphql", "-f", "query=mutation { deleteRef }")]
+    [InlineData("api", "/graphql", "-f", "query=x")]
+    [InlineData("api", "https://api.github.com/graphql")]
+    [InlineData("api", "repos/o/r/issues", "-F", "body=@/etc/passwd")]
+    [InlineData("api", "repos/o/r/issues", "--field=body=@.env")]
+    public void Proxy_GhApi_GraphQlAndFileFields_Blocked(params string[] args)
+        => Assert.True(P("proxy", "gh").Evaluate(args, Ctx()).IsBlocked);
+
+    [Fact]
+    public void Proxy_GhApi_RestGetAndInlineField_Allowed()
+        => Assert.False(P("proxy", "gh").Evaluate(["api", "repos/o/r/issues", "-f", "title=x", "-F", "n=3"], Ctx()).IsBlocked);
+
+    // #5: env check runs the tool, so only bare command names.
+    [Theory]
+    [InlineData("check.cmd")]
+    [InlineData("./script")]
+    [InlineData(@"..\evil")]
+    [InlineData("/usr/bin/env")]
+    [InlineData("-rf")]
+    public void Env_Check_NonBareName_Blocked(string tool)
+        => Assert.True(P("env", "check").Evaluate([tool], Ctx()).IsBlocked);
+
+    [Theory]
+    [InlineData("node")]
+    [InlineData("g++")]
+    [InlineData("docker-compose")]
+    public void Env_Check_BareName_Allowed(string tool)
+        => Assert.False(P("env", "check").Evaluate([tool], Ctx()).IsBlocked);
 }

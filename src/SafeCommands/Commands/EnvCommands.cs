@@ -1,6 +1,7 @@
 using System.Runtime.InteropServices;
 using SafeCommands.Infrastructure.Ports;
 using SafeCommands.Registry;
+using SafeCommands.Safety;
 using SafeCommands.Sugar;
 
 namespace SafeCommands.Commands;
@@ -45,11 +46,22 @@ static class EnvCommands
         commands.AddRange([
             new("env", "info", "Show OS, runtime, and shell info", "safe env info", SafetyLevel.ReadOnly, RunInfo),
             new("env", "path", "Show PATH entries", "safe env path", SafetyLevel.ReadOnly, RunPath),
-            new("env", "check", "Check if a tool is available", "safe env check <tool>", SafetyLevel.ReadOnly, RunCheck) { MinArgs = 1 },
+            new("env", "check", "Check if a tool is available", "safe env check <tool>", SafetyLevel.ReadOnly, RunCheck)
+                {
+                    // check RUNS the tool (--version). A path, extension or '.' would let it run a
+                    // script the agent just wrote (Windows `where` also searches the current dir).
+                    Policy = Policy.Default.BlockArgs(a => !IsBareToolName(a),
+                        "Tool must be a bare command name", "e.g. safe env check node"),
+                    MinArgs = 1,
+                },
             new("env", "which", "Show tool location", "safe env which <tool>", SafetyLevel.ReadOnly, RunWhich) { MinArgs = 1 },
             new("env", "vars", "Show environment variables (safe vars only, use --all for full list with masking)", "safe env vars [--all] [<filter>]", SafetyLevel.ReadOnly, RunVars),
         ]);
     }
+
+    internal static bool IsBareToolName(string name)
+        => name.Length > 0 && char.IsAsciiLetterOrDigit(name[0])
+           && name.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '+');
 
     private static string WhichCommand => RuntimeInformation.IsOSPlatform(OSPlatform.Windows) ? "where" : "which";
 

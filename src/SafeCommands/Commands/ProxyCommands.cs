@@ -98,8 +98,9 @@ static class ProxyCommands
         // curl (GET only)
         ["curl"] =
         [
+            // -o/--output and -w/--write-out omitted: both write caller-chosen files (-w via %output{}).
             new("", ["-s", "--silent", "-S", "--show-error", "-L", "--location", "-H", "--header",
-                "-o", "--output", "-w", "--write-out", "--max-time", "--connect-timeout",
+                "--max-time", "--connect-timeout",
                 "-I", "--head", "-v", "--verbose", "-k", "--insecure"]),
         ],
 
@@ -149,6 +150,8 @@ static class ProxyCommands
         // make
         ["make"] =
         [
+            // VAR=value overrides are blocked in PolicyFor (SHELL= turns any recipe into a shell),
+            // and -C/--directory must stay inside the project.
             new("", ["-j", "--jobs", "-C", "--directory"]),
         ],
     };
@@ -161,7 +164,7 @@ static class ProxyCommands
         // One command per allowlisted tool, each carrying the policy compiled from its entries.
         // The tool varies per command, so the handler closes over the tool name.
         commands.Add(new("proxy", "curl", "HTTP GET request via curl",
-            "safe proxy curl <url> [-s] [-H <header>]", SafetyLevel.ReadOnly, (p, a) => RunTool(p, "curl", a))
+            "safe proxy curl <url> [-s] [-H <header>]", SafetyLevel.ReadOnly, (p, a) => RunTool(p, "curl", [.. CurlPinnedArgs, .. a]))
             { Policy = PolicyFor("curl") });
         commands.Add(new("proxy", "gh", "GitHub CLI (read ops + PR/issue create)",
             "safe proxy gh <command>", SafetyLevel.SafeWrite, (p, a) => RunTool(p, "gh", a))
@@ -197,13 +200,39 @@ static class ProxyCommands
             .Select(p => new Subcommand(p.SubcommandPrefix, p.AllowedFlags))
             .ToList();
 
-        var policy = Policy.Default;
-        if (tool.Equals("curl", StringComparison.OrdinalIgnoreCase))
-            policy = policy.BlockFlags(CurlWriteFlags,
-                "Only GET/HEAD requests are allowed through proxy",
-                "Remove -X/-d/-F flags for read-only curl");
+        var policy = tool.ToLowerInvariant() switch
+        {
+            "curl" => Policy.Default
+                .BlockFlags(CurlWriteFlags,
+                    "Only GET/HEAD requests are allowed through proxy",
+                    "Remove -X/-d/-F flags for read-only curl")
+                .BlockArgs(a => a.StartsWith('@'),
+                    "curl @file arguments read local files", "Pass header values inline"),
+            "make" => Policy.Default
+                .BlockArgs(a => !a.StartsWith('-') && a.Contains('='),
+                    "make variable overrides (VAR=value) are not allowed", "Set variables in the Makefile")
+                .RequireFlagValuesWithinProject(["-C", "--directory"]),
+            "gh" => Policy.Default
+                .BlockArgs(IsGraphQlEndpoint,
+                    "gh api graphql is not allowed: mutations there bypass the POST-only confinement",
+                    "Use a REST endpoint")
+                .BlockArgs(a => a.Contains("=@"),
+                    "gh api fields read from files (key=@path) are not allowed", "Pass the value inline with -f"),
+            _ => Policy.Default,
+        };
         return policy.AllowSubcommands(subs);
     }
+
+    // "graphql", "/graphql" or a full URL ending in /graphql — every spelling gh api accepts for it.
+    private static bool IsGraphQlEndpoint(string token)
+    {
+        var path = token.Split('?')[0].TrimEnd('/');
+        return path.Equals("graphql", StringComparison.OrdinalIgnoreCase)
+            || path.EndsWith("/graphql", StringComparison.OrdinalIgnoreCase);
+    }
+
+    // -q: ignore ~/.curlrc (must be first). --proto/--proto-redir: http(s) only, so no file:// reads.
+    private static readonly string[] CurlPinnedArgs = ["-q", "--proto", "=http,https", "--proto-redir", "=http,https"];
 
     /// <summary>
     /// Thin re-dispatcher for the explicit <c>safe proxy run &lt;tool&gt; &lt;args...&gt;</c> form:

@@ -113,7 +113,8 @@ static class GitCommands
 
     internal static int RunDiff(Ports p, string[] args) => RunGit(p, ["diff", ..args]);
 
-    internal static int RunShow(Ports p, string[] args) => RunGit(p, ["show", args[0]]);
+    // --end-of-options: args[0] is always a revision, never an option like --output=<path>.
+    internal static int RunShow(Ports p, string[] args) => RunGit(p, ["show", "--end-of-options", args[0]]);
 
     internal static int RunBranch(Ports p, string[] args)
     {
