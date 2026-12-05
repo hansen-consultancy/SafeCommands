@@ -201,7 +201,12 @@ public class GitCommandsTests
     // === single-positional handlers use only args[0] ===
 
     [Fact]
-    public void RunShow_UsesOnlyFirstArg() => AssertArgs(GitCommands.RunShow, ["HEAD", "extra"], "show", "HEAD");
+    public void RunShow_UsesOnlyFirstArg() => AssertArgs(GitCommands.RunShow, ["HEAD", "extra"], "show", "--end-of-options", "HEAD");
+
+    [Fact]
+    public void RunShow_OptionShapedArg_IsPassedAsRevision_NotOption()
+        // --output=<path> would overwrite any file; after --end-of-options git rejects it instead.
+        => AssertArgs(GitCommands.RunShow, ["--output=/etc/x"], "show", "--end-of-options", "--output=/etc/x");
 
     [Fact]
     public void RunBlame_UsesOnlyFirstArg() => AssertArgs(GitCommands.RunBlame, ["file.cs", "extra"], "blame", "file.cs");

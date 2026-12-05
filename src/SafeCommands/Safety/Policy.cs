@@ -60,14 +60,21 @@ sealed record Policy(IReadOnlyList<Rule> Rules)
     public Policy AllowSubcommands(IReadOnlyList<Subcommand> subcommands)
         => this with { Rules = [.. Rules, new AllowSubcommandsRule(subcommands)] };
 
-    /// <summary>Convenience for the common case: the <paramref name="argIndex"/>-th POSITIONAL
-    /// argument (flags and value-flag values are skipped — see <see cref="PathArg.Positional"/>),
-    /// NOT the raw arg-vector index. Paths behind a flag use the <see cref="PathArg"/> overload.</summary>
+    /// <summary>Convenience for the common case: the RAW token at <paramref name="argIndex"/>
+    /// (see <see cref="PathArg.At"/>) — exactly what a handler reading <c>args[argIndex]</c> acts on.
+    /// Paths behind a flag, or positionals a handler picks by skipping flags, use the
+    /// <see cref="PathArg"/> overload.</summary>
     public Policy RequirePathWithinProject(int argIndex = 0)
-        => RequirePathWithinProject(new PathArg.Positional(argIndex, []));
+        => RequirePathWithinProject(new PathArg.At(argIndex));
 
     public Policy RequirePathWithinProject(PathArg target)
         => this with { Rules = [.. Rules, new RequirePathWithinProjectRule(target)] };
+
+    public Policy RequireFlagValuesWithinProject(IReadOnlyCollection<string> flags)
+        => this with { Rules = [.. Rules, new RequireFlagValuesWithinProjectRule(flags)] };
+
+    public Policy BlockArgs(Func<string, bool> matches, string reason, string? suggestion)
+        => this with { Rules = [.. Rules, new BlockArgsRule(matches, reason, suggestion)] };
 
     public Policy RequireWithinSafeDeleteDir(PathArg target, IReadOnlyCollection<string> safeDirs)
         => this with { Rules = [.. Rules, new RequireWithinSafeDeleteDirRule(target, safeDirs)] };

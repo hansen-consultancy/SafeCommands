@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+- **Closed several ways to escape the sandbox or run arbitrary code**, found by an independent review:
+  - `safe file read/write/copy/...` with a path starting with `-` (e.g. `-\..\..\x`) skipped the project-root check.
+  - `safe dotnet build/test/run/publish/pack/...` accepted MSBuild `-p:PreBuildEvent=…`, `-t:`, `-logger:` and `@file` response files, and `-o` anywhere on disk; `safe dotnet watch` ran any dotnet verb (e.g. `ef database drop`). All refused now; `-o` must stay in the project; `watch` takes `run`/`test`/`build` only; `dotnet new` refuses `--force`/`--allow-scripts`.
+  - `safe proxy curl` allowed `-o`/`-w` (file writes), `-H @file` and `file://`. `-o`/`-w` are no longer allowed, `@` arguments are refused, and curl runs with `-q --proto =http,https`.
+  - `safe proxy gh api graphql` (mutations over POST) and `-F key=@file` (posting local files) are refused.
+  - `safe proxy make VAR=value` (e.g. `SHELL=`) is refused; `-C` must stay in the project.
+  - `safe env check` takes a bare command name only (it runs the tool with `--version`).
+  - `safe git show --output=<path>` could overwrite any file; the argument is now always read as a revision.
+
 ### Fixed
 - **`--json` output no longer carries trailing `\r` on Windows** (e.g. `safe git status --json` gave `"branch": "chore/net10\r"`). The process runner joined captured lines with `Environment.NewLine` (`\r\n` on Windows) while JSON handlers split on `\n`. Captured output is now always LF-joined, and `safe git status`/`branch` JSON parse lines via a shared CRLF-tolerant `ExecResult.StdOutLines`.
 
